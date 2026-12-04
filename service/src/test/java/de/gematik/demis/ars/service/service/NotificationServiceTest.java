@@ -31,12 +31,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.same;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
 import de.gematik.demis.ars.service.service.contextenrichment.ContextEnrichmentService;
 import de.gematik.demis.ars.service.service.fhir.FhirParser;
 import de.gematik.demis.ars.service.service.fhir.NotificationEnrichmentService;
@@ -45,28 +49,44 @@ import de.gematik.demis.ars.service.service.fss.FssService;
 import de.gematik.demis.ars.service.service.pseudonymisation.PseudonymisationService;
 import de.gematik.demis.ars.service.service.sentinel.SentinelService;
 import de.gematik.demis.ars.service.service.validation.NotificationValidationService;
+import de.gematik.demis.ars.service.utils.LogListener;
 import de.gematik.demis.ars.service.utils.TestUtils;
 import de.gematik.demis.fhirparserlibrary.MessageType;
+import de.gematik.demis.service.base.fhir.cleanup.ExtensionCleanupService;
+import java.util.HashMap;
 import java.util.List;
+import java.util.UUID;
+import java.util.stream.Stream;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.OperationOutcome;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpHeaders;
 
 @ExtendWith(MockitoExtension.class)
 class NotificationServiceTest {
 
+  private static final UUID BATCH_ID = UUID.randomUUID();
+  private static final String VALID_ARS_NOTIFICATION_DEVICE_NAME = "MediCore";
+
   private final TestUtils testUtil = new TestUtils();
+  private final NotificationContext context =
+      NotificationContext.fromHttpRequest(new HttpHeaders());
+
   @Mock private NotificationValidationService validationService;
   @Mock private FhirParser fhirParser;
+  @Mock private ExtensionCleanupService extensionCleanupService;
   @Mock private NotificationReader notificationReader;
   @Mock private NotificationEnrichmentService notificationEnrichmentService;
   @Mock private ContextEnrichmentService contextEnrichmentService;
@@ -76,8 +96,13 @@ class NotificationServiceTest {
   @Captor private ArgumentCaptor<String> uuidCaptor;
   @Captor private ArgumentCaptor<Bundle> bundleCaptor;
   @InjectMocks private NotificationService underTest;
-  private final NotificationContext context =
-      NotificationContext.fromHttpRequest(new HttpHeaders());
+
+  static Stream<Arguments> logContexts() {
+    return Stream.of(
+        Arguments.of(NotificationContext.fromHttpRequest(new HttpHeaders()), "N/A"),
+        Arguments.of(
+            NotificationContext.fromMessageQueue(new HashMap<>(), BATCH_ID), BATCH_ID.toString()));
+  }
 
   @Test
   void shouldAddOperationOutcomeCorrectly() {
@@ -160,15 +185,81 @@ class NotificationServiceTest {
 
   @Test
   void shouldCallSentinelServiceBeforeFssService() {
+    final Bundle bundle = testUtil.getDefaultBundle();
     when(validationService.validateFhir(any(), any(), any()))
         .thenReturn(testUtil.generateOutcome(1, 0, 0, 0));
-    when(fhirParser.parseBundleFromNotification(any(), any()))
-        .thenReturn(testUtil.getDefaultBundle());
+    when(fhirParser.parseBundleFromNotification(any(), any())).thenReturn(bundle);
     InOrder inOrder = inOrder(fssService, sentinelService);
 
     underTest.process("test", MessageType.JSON, "", context);
 
-    inOrder.verify(sentinelService).removeSentinelData(any(Bundle.class));
-    inOrder.verify(fssService).sendNotificationToFss(any(Bundle.class));
+    inOrder.verify(sentinelService).removeSentinelData(same(bundle));
+    inOrder.verify(fssService).sendNotificationToFss(same(bundle));
+  }
+
+  @Test
+  void shouldCleanupExtensionsBeforeAnyOtherBundleManipulationAndKeepSameBundleInstance() {
+    final OperationOutcome outcome = testUtil.generateOutcome(1, 0, 0, 0);
+    final Bundle bundle = testUtil.getDefaultBundle();
+    when(validationService.validateFhir(any(), any(), any())).thenReturn(outcome);
+    when(fhirParser.parseBundleFromNotification(any(), any())).thenReturn(bundle);
+    // at the moment of the cleanup call, no other service may have touched the bundle yet
+    doAnswer(
+            invocation -> {
+              verifyNoInteractions(
+                  pseudonymisationService,
+                  sentinelService,
+                  contextEnrichmentService,
+                  notificationReader,
+                  notificationEnrichmentService,
+                  fssService);
+              return null;
+            })
+        .when(extensionCleanupService)
+        .cleanupUnexpectedExtensions(same(bundle), same(outcome));
+
+    underTest.setFeatureFlagDeleteUnexpectedExtensionsEnabled(true);
+    NotificationProcessingResult output = underTest.process("test", MessageType.JSON, "", context);
+
+    verify(extensionCleanupService).cleanupUnexpectedExtensions(same(bundle), same(outcome));
+    verify(fssService).sendNotificationToFss(same(bundle));
+    assertThat(output.bundle()).isSameAs(bundle);
+    assertThat(output.validationOutcome()).isSameAs(outcome);
+  }
+
+  @Test
+  void shouldDoNotDeleteUnexpectedExtensionsIfFFisFalse() {
+    final OperationOutcome outcome = testUtil.generateOutcome(1, 0, 0, 0);
+    final Bundle bundle = testUtil.getDefaultBundle();
+    when(validationService.validateFhir(any(), any(), any())).thenReturn(outcome);
+    when(fhirParser.parseBundleFromNotification(any(), any())).thenReturn(bundle);
+
+    underTest.setFeatureFlagDeleteUnexpectedExtensionsEnabled(false);
+    underTest.process("test", MessageType.JSON, "", context);
+
+    Mockito.verifyNoInteractions(extensionCleanupService);
+  }
+
+  @ParameterizedTest
+  @MethodSource("logContexts")
+  void shouldLogInfos(NotificationContext context, String expectedBatchId) {
+    final var logAppender = LogListener.listenToLog(NotificationService.class.getName());
+    when(fhirParser.parseBundleFromNotification(any(), any()))
+        .thenReturn(testUtil.getDefaultBundle());
+
+    NotificationProcessingResult result = underTest.process("test", MessageType.JSON, "", context);
+
+    assertThat(logAppender.list)
+        .anySatisfy(
+            event -> {
+              assertThat(event.getLevel()).isEqualTo(Level.INFO);
+              assertThat(event.getFormattedMessage())
+                  .startsWith("Notification:")
+                  .contains("bundleId=" + result.notificationId())
+                  .contains("batchId=" + expectedBatchId)
+                  .contains("sender=<placeholder>")
+                  .contains("primarySystem=" + VALID_ARS_NOTIFICATION_DEVICE_NAME)
+                  .contains("type=ARS");
+            });
   }
 }

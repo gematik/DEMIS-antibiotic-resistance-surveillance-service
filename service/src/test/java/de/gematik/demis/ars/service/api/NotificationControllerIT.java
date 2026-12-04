@@ -40,6 +40,7 @@ import static de.gematik.demis.ars.service.utils.TestUtils.TEST_TOKEN;
 import static de.gematik.demis.ars.service.utils.TestUtils.VALID_ARS_NOTIFICATION_JSON;
 import static de.gematik.demis.ars.service.utils.TestUtils.VALID_ARS_NOTIFICATION_TWO_SPECIMEN_JSON;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.matchesRegex;
 import static org.hl7.fhir.r4.model.OperationOutcome.IssueSeverity.ERROR;
@@ -63,8 +64,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import ca.uhn.fhir.context.FhirContext;
-import ca.uhn.fhir.parser.IParser;
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.jayway.jsonpath.JsonPath;
@@ -87,13 +86,21 @@ import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.SneakyThrows;
 import net.minidev.json.JSONArray;
+import org.hl7.fhir.instance.model.api.IBaseHasExtensions;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.CanonicalType;
 import org.hl7.fhir.r4.model.CodeableConcept;
 import org.hl7.fhir.r4.model.Coding;
+import org.hl7.fhir.r4.model.Extension;
 import org.hl7.fhir.r4.model.Observation;
 import org.hl7.fhir.r4.model.OperationOutcome;
 import org.hl7.fhir.r4.model.OperationOutcome.OperationOutcomeIssueComponent;
+import org.hl7.fhir.r4.model.Organization;
+import org.hl7.fhir.r4.model.Parameters;
+import org.hl7.fhir.r4.model.Patient;
+import org.hl7.fhir.r4.model.Reference;
+import org.hl7.fhir.r4.model.Resource;
+import org.hl7.fhir.r4.model.StringType;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -108,6 +115,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -128,22 +136,14 @@ class NotificationControllerIT {
       "Pseudonyms must not belong to different patients";
   private static final String ERROR_ID = "fab6005e-5686-4b7b-b6ee-98b0e98a9d42";
 
-  private IParser determineParser(final String acceptType) {
-    FhirContext ctx = FhirContext.forR4();
-    if (acceptType.equals(APPLICATION_XML_VALUE)) {
-      return ctx.newXmlParser();
-    } else {
-      return ctx.newJsonParser();
-    }
-  }
-
   private void assertResponse(
       final String responseBody,
       final String acceptType,
       final OperationOutcomeIssueComponent expectedIssue) {
 
-    IParser parser = determineParser(acceptType);
-    OperationOutcome actualOperationOutcome = (OperationOutcome) parser.parseResource(responseBody);
+    final boolean isXml = acceptType.equals(APPLICATION_XML_VALUE);
+    final OperationOutcome actualOperationOutcome =
+        testUtil.getParser(isXml).parseResource(OperationOutcome.class, responseBody);
     OperationOutcomeIssueComponent actualIssue = actualOperationOutcome.getIssueFirstRep();
     assertThat(actualIssue)
         .usingRecursiveComparison()
@@ -158,7 +158,12 @@ class NotificationControllerIT {
   @Nested
   @ActiveProfiles("without-database")
   @SpringBootTest(
-      properties = {"feature.flag.move-error-id-to-diagnostics=true", "ars.sentinel.enabled=true"})
+      properties = {
+        "feature.flag.move-error-id-to-diagnostics=true",
+        "ars.sentinel.enabled=true",
+        "FEATURE_FLAG_DELETE_UNEXPECTED_EXTENSIONS_ENABLED=true",
+        "FEATURE_FLAG_ERROR_ON_EXTENSION_PROCESSING_ENABLED=true"
+      })
   @AutoConfigureMockMvc
   @EnableWireMock(
       @ConfigureWireMock(
@@ -618,6 +623,263 @@ class NotificationControllerIT {
             "$.entry[0].resource.entry[?(@.resource.resourceType == 'ServiceRequest')].resource.reasonCode");
 
         private final String jsonPath;
+      }
+    }
+
+    /**
+     * Unexpected extensions reported by the validation service are removed before the notification
+     * is sent to the FSS.
+     */
+    @Nested
+    class UnexpectedExtensionTest {
+      private static final String REMOVED_PATIENT_URL = "https://example.org/unexpected-patient";
+      private static final String KEPT_PATIENT_URL = "https://example.org/allowed-patient";
+      private static final String REMOVED_OBSERVATION_URL =
+          "https://example.org/unexpected-observation";
+      private static final String REMOVED_PRIMITIVE_URL = "https://example.org/unexpected-gender";
+      private static final String KEPT_PRIMITIVE_URL = "https://example.org/allowed-gender";
+      private static final String REMOVED_CHOICE_URL = "https://example.org/unexpected-value";
+      private static final String KEPT_CHOICE_URL = "https://example.org/allowed-value";
+      private static final String UNRESOLVABLE_LOCATION =
+          "Bundle.entry[9999].resource.extension[0]";
+
+      private static <T extends Resource> T entryResource(
+          final Bundle bundle, final int index, final Class<T> type) {
+        return type.cast(bundle.getEntry().get(index).getResource());
+      }
+
+      private static void addExtensions(final IBaseHasExtensions element, final String... urls) {
+        for (final String url : urls) {
+          final var extension = element.addExtension();
+          extension.setUrl(url);
+          extension.setValue(new StringType("value"));
+        }
+      }
+
+      private static void assertRemovedExtensionsSummary(
+          final OperationOutcome outcome, final int removedCount) {
+        assertThat(outcome.getIssue())
+            .extracting(
+                OperationOutcomeIssueComponent::getSeverity,
+                OperationOutcomeIssueComponent::getCode,
+                OperationOutcomeIssueComponent::getDiagnostics)
+            .containsOnlyOnce(
+                tuple(
+                    WARNING,
+                    OperationOutcome.IssueType.INFORMATIONAL,
+                    "%d unerwartete Extension(s) wurden entfernt".formatted(removedCount)));
+      }
+
+      private static void assertRemovedResourceWarning(
+          final OperationOutcome outcome, final String fullUrl, final int entryIndex) {
+        assertThat(outcome.getIssue())
+            .extracting(
+                OperationOutcomeIssueComponent::getSeverity,
+                OperationOutcomeIssueComponent::getCode,
+                OperationOutcomeIssueComponent::getDiagnostics,
+                issue -> issue.getLocation().stream().map(StringType::getValue).toList())
+            .containsOnlyOnce(
+                tuple(
+                    WARNING,
+                    OperationOutcome.IssueType.INFORMATIONAL,
+                    "Resource '%s' wurde aus dem Bundle entfernt, da sie nicht mehr referenziert wird."
+                        .formatted(fullUrl),
+                    List.of("Bundle.entry[%d]".formatted(entryIndex))));
+      }
+
+      @Test
+      void shouldRemoveReportedUnexpectedExtensionsBeforeSendingToFss() throws Exception {
+        final Bundle bundle = loadValidBundle();
+        final int patientIndex = indexOfFirst(bundle, Patient.class);
+        final int observationIndex = indexOfFirst(bundle, Observation.class);
+
+        final Patient patient = entryResource(bundle, patientIndex, Patient.class);
+        addExtensions(patient, REMOVED_PATIENT_URL, KEPT_PATIENT_URL);
+        addExtensions(patient.getGenderElement(), REMOVED_PRIMITIVE_URL, KEPT_PRIMITIVE_URL);
+        final Observation observation = entryResource(bundle, observationIndex, Observation.class);
+        addExtensions(observation, REMOVED_OBSERVATION_URL);
+        addExtensions(observation.getValueCodeableConcept(), REMOVED_CHOICE_URL, KEPT_CHOICE_URL);
+
+        final var locationsOfUnexpectedExtensions =
+            new String[] {
+              "Bundle.entry[%d].resource.extension[0]".formatted(patientIndex),
+              // location path can contain the resource type/id as comment
+              "Bundle.entry[%d].resource/*Observation/%s*/.extension[0]"
+                  .formatted(observationIndex, observation.getIdElement().getIdPart()),
+              "Bundle.entry[%d].resource.gender.extension[0]".formatted(patientIndex),
+              // choice types are reported in a non FHIRPath conformant way
+              "Bundle.entry[%d].resource.value[x].extension[0]".formatted(observationIndex)
+            };
+        mockValidationWithUnexpectedExtensions(locationsOfUnexpectedExtensions);
+
+        final SentNotification result = sendNotification(bundle);
+        final Bundle bundleStoredInFss = result.bundleStoredInFss();
+
+        final Patient sentPatient = entryResource(bundleStoredInFss, patientIndex, Patient.class);
+        assertThat(urls(sentPatient.getExtension())).containsExactly(KEPT_PATIENT_URL);
+        assertThat(urls(sentPatient.getGenderElement().getExtension()))
+            .containsExactly(KEPT_PRIMITIVE_URL);
+
+        final Observation sentObservation =
+            entryResource(bundleStoredInFss, observationIndex, Observation.class);
+        assertThat(urls(sentObservation.getExtension())).isEmpty();
+        assertThat(urls(sentObservation.getValueCodeableConcept().getExtension()))
+            .containsExactly(KEPT_CHOICE_URL);
+
+        final OperationOutcome outcome = outcomeOf(result);
+        // #warnings = one for each unexpected extension (validation outcome) and one for the
+        // removed summary
+        assertThat(outcome.getIssue())
+            .filteredOn(issue -> issue.getSeverity() == WARNING)
+            .hasSize(locationsOfUnexpectedExtensions.length + 1);
+        assertRemovedExtensionsSummary(outcomeOf(result), 4);
+      }
+
+      @Test
+      void shouldRemoveResourcesOnlyReferencedByRemovedExtensionAndReportWarning()
+          throws Exception {
+        final String orphanUrl = "urn:uuid:11111111-1111-4111-8111-111111111111";
+        final String keptUrl = "urn:uuid:22222222-2222-4222-8222-222222222222";
+        final Bundle bundle = loadValidBundle();
+        final int patientIndex = indexOfFirst(bundle, Patient.class);
+
+        final Organization orphan = new Organization();
+        orphan.setId("orphan-organization");
+        orphan.setName("only referenced by unexpected extension");
+        final int orphanIndex = bundle.getEntry().size();
+        bundle.addEntry().setFullUrl(orphanUrl).setResource(orphan);
+        final Organization kept = new Organization();
+        kept.setId("kept-organization");
+        kept.setName("referenced by an allowed extension");
+        bundle.addEntry().setFullUrl(keptUrl).setResource(kept);
+
+        final Patient patient = entryResource(bundle, patientIndex, Patient.class);
+        patient.addExtension(new Extension(REMOVED_PATIENT_URL, new Reference(orphanUrl)));
+        patient.addExtension(new Extension(KEPT_PATIENT_URL, new Reference(keptUrl)));
+
+        mockValidationWithUnexpectedExtensions(
+            "Bundle.entry[%d].resource.extension[0]".formatted(patientIndex));
+
+        final SentNotification result = sendNotification(bundle);
+
+        final Bundle bundleStoredInFss = result.bundleStoredInFss();
+        assertThat(
+                urls(entryResource(bundleStoredInFss, patientIndex, Patient.class).getExtension()))
+            .containsExactly(KEPT_PATIENT_URL);
+        assertThat(fullUrls(bundleStoredInFss)).doesNotContain(orphanUrl).contains(keptUrl);
+        assertThat(bundleStoredInFss.getEntry()).hasSize(bundle.getEntry().size() - 1);
+
+        final OperationOutcome outcome = outcomeOf(result);
+        // one warning for the removed extension (validation), one for the removed resource and
+        // one summary warning about the removed extensions
+        assertThat(outcome.getIssue())
+            .filteredOn(issue -> issue.getSeverity() == WARNING)
+            .hasSize(3);
+        assertRemovedExtensionsSummary(outcome, 1);
+        assertRemovedResourceWarning(outcome, orphanUrl, orphanIndex);
+      }
+
+      private Bundle loadValidBundle() {
+        return testUtil.jsonToResource(
+            testUtil.readFileToString(VALID_ARS_NOTIFICATION_JSON), Bundle.class);
+      }
+
+      private OperationOutcome outcomeOf(final SentNotification result) {
+        final Parameters parameters =
+            testUtil.jsonToResource(result.responseBody(), Parameters.class);
+        return (OperationOutcome)
+            parameters.getParameter(OPERATION_OUTCOME_PARAMETER_NAME).getResource();
+      }
+
+      private void mockValidationWithUnexpectedExtensions(final String... locations) {
+        when(validationClient.validateJsonBundle(any(), anyString()))
+            .thenReturn(
+                testUtil.createOutcomeResponse(
+                    testUtil.generateOutcomeWithUnexpectedExtensions(locations)));
+      }
+
+      private ResultActions postNotification(final Bundle bundle) throws Exception {
+        return mockMvc.perform(
+            post(contextPath + NOTIFICATION_URL)
+                .header("Authorization", TEST_TOKEN)
+                .contentType(APPLICATION_JSON_VALUE)
+                .accept(APPLICATION_JSON_VALUE)
+                .content(testUtil.resourceToJson(bundle)));
+      }
+
+      /** Posts the bundle and returns the response body and the bundle that was sent to the FSS. */
+      private SentNotification sendNotification(final Bundle bundle) throws Exception {
+        mockPseudoServiceOkay();
+        final ArgumentCaptor<String> bundleCaptor = ArgumentCaptor.forClass(String.class);
+        when(fssClient.sendNotification(bundleCaptor.capture()))
+            .thenReturn(ResponseEntity.ok().build());
+
+        final String responseBody =
+            postNotification(bundle)
+                .andExpect(status().isOk())
+                .andReturn()
+                .getResponse()
+                .getContentAsString();
+
+        final Bundle bundleStoredInFss =
+            (Bundle)
+                testUtil
+                    .jsonToResource(bundleCaptor.getValue(), Bundle.class)
+                    .getEntryFirstRep()
+                    .getResource();
+        return new SentNotification(responseBody, bundleStoredInFss);
+      }
+
+      private List<String> fullUrls(final Bundle bundle) {
+        return bundle.getEntry().stream().map(Bundle.BundleEntryComponent::getFullUrl).toList();
+      }
+
+      private List<String> urls(final List<Extension> extensions) {
+        return extensions.stream().map(Extension::getUrl).toList();
+      }
+
+      private int indexOfFirst(final Bundle bundle, final Class<? extends Resource> type) {
+        for (int i = 0; i < bundle.getEntry().size(); i++) {
+          if (type.isInstance(bundle.getEntry().get(i).getResource())) {
+            return i;
+          }
+        }
+        throw new AssertionError("No " + type.getSimpleName() + " in bundle");
+      }
+
+      @Test
+      void shouldReturnUnprocessableContentForUnresolvableLocation() throws Exception {
+        final Bundle bundle = loadValidBundle();
+        mockValidationWithUnexpectedExtensions(UNRESOLVABLE_LOCATION);
+
+        postNotification(bundle)
+            .andExpect(status().isUnprocessableContent())
+            .andExpect(
+                jsonPath(
+                        "$.issue[?(@.severity == 'error' && @.details.coding[0].code == 'EXTENSION_CLEANUP_FAILED')]")
+                    .isNotEmpty());
+
+        verifyNoInteractions(fssClient);
+      }
+
+      private record SentNotification(String responseBody, Bundle bundleStoredInFss) {}
+
+      // this nested class can be removed if FEATURE_FLAG_ERROR_ON_EXTENSION_PROCESSING_ENABLED is
+      // removed
+      @Nested
+      @TestPropertySource(properties = "FEATURE_FLAG_ERROR_ON_EXTENSION_PROCESSING_ENABLED=false")
+      class CleanupFailOnErrorDisabled {
+
+        @Test
+        void shouldIgnoreUnresolvableLocationAndContinueProcessing() throws Exception {
+          final Bundle bundle = loadValidBundle();
+          mockValidationWithUnexpectedExtensions(UNRESOLVABLE_LOCATION);
+          mockPseudoServiceOkay();
+
+          postNotification(bundle).andExpect(status().isOk());
+
+          verify(fssClient).sendNotification(anyString());
+        }
       }
     }
   }

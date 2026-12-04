@@ -28,15 +28,7 @@ This project includes:
   Apache HttpClient under Apache License, Version 2.0
   Apache HttpComponents Core HTTP/1.1 under Apache License, Version 2.0
   Apache HttpComponents Core HTTP/2 under Apache License, Version 2.0
-  Apache Jena - ARQ under The Apache Software License, Version 2.0
-  Apache Jena - Base under The Apache Software License, Version 2.0
-  Apache Jena - Core under The Apache Software License, Version 2.0
-  Apache Jena - IRI under The Apache Software License, Version 2.0
-  Apache Jena - IRI3986 under The Apache Software License, Version 2.0
-  Apache Jena - Language tags under The Apache Software License, Version 2.0
-  Apache Jena - ShEx under The Apache Software License, Version 2.0
   Apache Log4j API under Apache-2.0
-  Apache Thrift under The Apache Software License, Version 2.0
   ars-db-schema under Licensed under the EUPL 1.2
   ars-service under Licensed under the EUPL 1.2
   asm under BSD-3-Clause
@@ -70,7 +62,6 @@ This project includes:
   Core :: Sessions under EPL-2.0 or Apache-2.0
   Core :: Utilities under EPL-2.0 or Apache-2.0
   Core :: XML under EPL-2.0 or Apache-2.0
-  dexx under MIT License
   docker-java-api under The Apache Software License, Version 2.0
   docker-java-transport under The Apache Software License, Version 2.0
   docker-java-transport-zerodep under The Apache Software License, Version 2.0
@@ -86,8 +77,7 @@ This project includes:
   Feign SLF4J under The Apache Software License, Version 2.0
   fhir-parser-library under EUPL-1.2
   FindBugs-jsr305 under The Apache Software License, Version 2.0
-  Gson under Apache-2.0
-  Guava InternalFutureFailureAccess and InternalFutures under The Apache Software License, Version 2.0
+  Guava InternalFutureFailureAccess and InternalFutures under Apache License, Version 2.0
   Guava ListenableFuture only under The Apache Software License, Version 2.0
   Guava: Google Core Libraries for Java under Apache License, Version 2.0
   Hamcrest under BSD-3-Clause
@@ -131,7 +121,6 @@ This project includes:
   JOpt Simple under The MIT License
   JSON library from Android SDK under Apache License 2.0
   JSON Small and Fast Parser under The Apache Software License, Version 2.0
-  JSON-P Default Provider under Eclipse Public License 2.0 or GNU General Public License, version 2 with the GNU Classpath Exception
   json-path under The Apache Software License, Version 2.0
   json-unit-core under The Apache Software License, Version 2.0
   JSONassert under The Apache Software License, Version 2.0
@@ -181,7 +170,6 @@ This project includes:
   OpenTelemetry Semantic Conventions Java under The Apache License, Version 2.0
   org.apiguardian:apiguardian-api under The Apache License, Version 2.0
   org.opentest4j:opentest4j under The Apache License, Version 2.0
-  org.roaringbitmap:RoaringBitmap under Apache 2
   org.xmlunit:xmlunit-core under The Apache Software License, Version 2.0
   org.xmlunit:xmlunit-legacy under The BSD 3-Clause License
   org.xmlunit:xmlunit-placeholders under The Apache Software License, Version 2.0
@@ -193,12 +181,12 @@ This project includes:
   Prometheus Metrics Exposition Text Formats under The Apache Software License, Version 2.0
   Prometheus Metrics Model under The Apache Software License, Version 2.0
   Prometheus Metrics Tracer Common under The Apache Software License, Version 2.0
-  Protocol Buffers [Core] under BSD-3-Clause
   RabbitMQ Java Client under AL 2.0 or GPL v2 or MPL 2.0
   Saxon-HE under Mozilla Public License Version 2.0
   service-base under EUPL-1.2
   SLF4J API Module under MIT
   SnakeYAML under Apache License, Version 2.0
+  SnakeYAML Engine under Apache License, Version 2.0
   Spring AMQP Core under Apache License, Version 2.0
   Spring AOP under Apache License, Version 2.0
   Spring Aspects under Apache License, Version 2.0
@@ -288,19 +276,15 @@ This project includes:
   springdoc-openapi-starter-webmvc-api under The Apache License, Version 2.0
   springdoc-openapi-starter-webmvc-ui under The Apache License, Version 2.0
   Swagger UI under Apache-2.0
-  swagger-annotations-jakarta under Apache License 2.0
-  swagger-core-jakarta under Apache License 2.0
-  swagger-models-jakarta under Apache License 2.0
+  swagger-annotations under Apache License 2.0
+  swagger-core under Apache License 2.0
+  swagger-models under Apache License 2.0
   Testcontainers :: Database-Commons under MIT
   Testcontainers :: JDBC under MIT
   Testcontainers :: JDBC :: PostgreSQL under MIT
   Testcontainers :: JUnit Jupiter Extension under MIT
   Testcontainers :: RabbitMQ under MIT
   Testcontainers Core under MIT
-  Titanium JCS under Apache License, Version 2.0
-  Titanium JSON-LD 1.1 (JRE11) under Apache License, Version 2.0
-  Titanium RDF API under Apache License, Version 2.0
-  Titanium RDF N-QUADS under Apache License, Version 2.0
   tomcat-embed-core under Apache License, Version 2.0
   tomcat-embed-el under Apache License, Version 2.0
   tomcat-embed-websocket under Apache License, Version 2.0

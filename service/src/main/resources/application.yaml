@@ -116,3 +116,7 @@ management:
   health:
     rabbit:
       enabled: ${FEATURE_FLAG_ARS_BULK_ENABLED:false}
+
+feature:
+  flag:
+    delete-unexpected-extensions-enabled: ${FEATURE_FLAG_DELETE_UNEXPECTED_EXTENSIONS_ENABLED:false}

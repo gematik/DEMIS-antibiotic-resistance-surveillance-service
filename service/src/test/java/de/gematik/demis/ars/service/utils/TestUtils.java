@@ -46,6 +46,8 @@ import lombok.Getter;
 import lombok.SneakyThrows;
 import org.hl7.fhir.instance.model.api.IBaseResource;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.CodeableConcept;
+import org.hl7.fhir.r4.model.Coding;
 import org.hl7.fhir.r4.model.Meta;
 import org.hl7.fhir.r4.model.Narrative;
 import org.hl7.fhir.r4.model.OperationOutcome;
@@ -75,16 +77,19 @@ public class TestUtils {
       "testdata/ars-notification-three-patient-identifier.json";
   public static final String ARS_NOTIFICATION_SENTINEL_JSON =
       "testdata/sentinel/ars-notification-sentinel.json";
-  private static final FhirContext fhirContext = FhirContext.forR4Cached();
-  public final String VALID_ARS_NOTIFICATION_JSON_STRING =
-      readFileToString(VALID_ARS_NOTIFICATION_JSON);
-  public final String VALID_ARS_NOTIFICATION_XML_STRING =
-      readFileToString(VALID_ARS_NOTIFICATION_XML);
   public static final String PROVENANCE_RESOURCE = "provenance/provenanceResource.json";
   public static final String HEADER_FHIR_API_VERSION_LEGACY = "x-fhir-api-version";
   public static final String HEADER_FHIR_PACKAGE_VERSION = "x-fhir-package-version";
   public static final String HEADER_FHIR_PROFILE_LEGACY = "x-fhir-profile";
   public static final String HEADER_FHIR_PACKAGE = "x-fhir-package";
+  private static final FhirContext fhirContext = FhirContext.forR4Cached();
+  private static final String VALIDATION_MESSAGE_ID_SYSTEM =
+      "http://hl7.org/fhir/java-core-messageId";
+  private static final String UNEXPECTED_EXTENSION_MESSAGE_ID = "Unexpected_Extension";
+  public final String VALID_ARS_NOTIFICATION_JSON_STRING =
+      readFileToString(VALID_ARS_NOTIFICATION_JSON);
+  public final String VALID_ARS_NOTIFICATION_XML_STRING =
+      readFileToString(VALID_ARS_NOTIFICATION_XML);
   @Getter private final Bundle defaultBundle;
 
   @SneakyThrows
@@ -119,14 +124,8 @@ public class TestUtils {
 
   @SneakyThrows
   public Bundle readFileToBundle(String relativePath) {
-    IParser parser;
-    if (relativePath.endsWith(".xml")) {
-      parser = fhirContext.newXmlParser();
-    } else {
-
-      parser = fhirContext.newJsonParser();
-    }
-    return parser.parseResource(Bundle.class, readFileToString(relativePath));
+    return getParser(relativePath.endsWith(".xml"))
+        .parseResource(Bundle.class, readFileToString(relativePath));
   }
 
   public Bundle getBundleFromJsonString(String value) {
@@ -135,6 +134,10 @@ public class TestUtils {
 
   public <T extends IBaseResource> T jsonToResource(final String json, final Class<T> resource) {
     return fhirContext.newJsonParser().parseResource(resource, json);
+  }
+
+  public IParser getParser(final boolean xml) {
+    return xml ? fhirContext.newXmlParser() : fhirContext.newJsonParser();
   }
 
   public String resourceToJson(final Resource resource) {
@@ -175,6 +178,38 @@ public class TestUtils {
     return outcome;
   }
 
+  /**
+   * Creates an outcome like the validation service returns it for extensions that are not allowed:
+   * one warning per given location.
+   *
+   * @param locations the FHIRPath locations of the unexpected extensions, e.g. {@code
+   *     Bundle.entry[6].resource.collection.extension[0]}
+   */
+  public OperationOutcome generateOutcomeWithUnexpectedExtensions(final String... locations) {
+    final OperationOutcome outcome = generateOutcome(0, 0, 0, 0);
+    for (final String location : locations) {
+      outcome
+          .addIssue()
+          .setSeverity(WARNING)
+          .setCode(OperationOutcome.IssueType.PROCESSING)
+          .setDetails(
+              new CodeableConcept()
+                  .addCoding(
+                      new Coding()
+                          .setSystem(VALIDATION_MESSAGE_ID_SYSTEM)
+                          .setCode(UNEXPECTED_EXTENSION_MESSAGE_ID)))
+          .setDiagnostics("Es wurde eine unerwartete Extension gefunden")
+          .addLocation(location);
+    }
+    return outcome;
+  }
+
+  /** Creates a successful (HTTP 200) validation response containing the given outcome. */
+  public Response createOutcomeResponse(final OperationOutcome outcome) {
+    return buildResponseWithDefaultRequest(
+        200, fhirContext.newJsonParser().encodeResourceToString(outcome));
+  }
+
   public byte[] getValidArsNotification(String contentType) {
     return switch (contentType) {
       case "application/json" -> VALID_ARS_NOTIFICATION_JSON_STRING.getBytes();
@@ -200,7 +235,8 @@ public class TestUtils {
                 "https://example.com",
                 Collections.emptyMap(),
                 null,
-                StandardCharsets.UTF_8))
+                StandardCharsets.UTF_8,
+                null))
         .body(body, StandardCharsets.UTF_8)
         .build();
   }

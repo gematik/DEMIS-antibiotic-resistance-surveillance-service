@@ -36,14 +36,19 @@ import de.gematik.demis.ars.service.service.pseudonymisation.PseudonymisationSer
 import de.gematik.demis.ars.service.service.sentinel.SentinelService;
 import de.gematik.demis.ars.service.service.validation.NotificationValidationService;
 import de.gematik.demis.fhirparserlibrary.MessageType;
+import de.gematik.demis.service.base.fhir.cleanup.ExtensionCleanupService;
+import jakarta.annotation.PostConstruct;
 import java.util.List;
 import java.util.UUID;
+import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
+import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Device;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.OperationOutcome;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 @Slf4j
@@ -52,12 +57,24 @@ import org.springframework.stereotype.Service;
 public class NotificationService {
   private final NotificationValidationService validationService;
   private final FhirParser fhirParser;
+  private final ExtensionCleanupService extensionCleanupService;
   private final NotificationReader notificationReader;
   private final NotificationEnrichmentService notificationEnrichmentService;
   private final PseudonymisationService pseudonymisationService;
   private final SentinelService sentinelService;
   private final ContextEnrichmentService contextEnrichmentService;
   private final FssService fssService;
+
+  @Value("${feature.flag.delete-unexpected-extensions-enabled}")
+  @Setter(AccessLevel.PACKAGE)
+  private boolean featureFlagDeleteUnexpectedExtensionsEnabled;
+
+  @PostConstruct
+  private void logFF() {
+    log.info(
+        "FEATURE_FLAG_DELETE_UNEXPECTED_EXTENSIONS_ENABLED = {}",
+        featureFlagDeleteUnexpectedExtensionsEnabled);
+  }
 
   public NotificationProcessingResult process(
       final String content,
@@ -70,10 +87,12 @@ public class NotificationService {
 
     final Bundle bundle = fhirParser.parseBundleFromNotification(content, messageType);
 
+    if (featureFlagDeleteUnexpectedExtensionsEnabled) {
+      extensionCleanupService.cleanupUnexpectedExtensions(bundle, validationOutcome);
+    }
+
     pseudonymisationService.replacePatientIdentifier(bundle);
-
     sentinelService.removeSentinelData(bundle);
-
     contextEnrichmentService.enrichBundleWithContextInformation(bundle, authorization);
 
     final String originalNotificationId = notificationReader.getBundleId(bundle);
@@ -85,19 +104,22 @@ public class NotificationService {
 
     fssService.sendNotificationToFss(bundle);
 
-    logInfos(newNotificationId, bundle);
+    logInfos(newNotificationId, bundle, context);
 
     return new NotificationProcessingResult(
         newNotificationId, bundle, validationOutcome, specimenIdentifier, originalNotificationId);
   }
 
-  private void logInfos(final String notificationId, final Bundle bundle) {
+  private void logInfos(
+      final String notificationId, final Bundle bundle, final NotificationContext context) {
     String primarySystem = getPrimarySystemFromBundle(bundle);
     String type = "ARS";
+    String batchId = context.isBatchProcessing() ? context.batchId().toString() : "N/A";
 
     log.info(
-        "Notification: bundleId={}, sender=<placeholder>, primarySystem={}, type={}",
+        "Notification: bundleId={}, batchId={}, sender=<placeholder>, primarySystem={}, type={}",
         notificationId,
+        batchId,
         primarySystem,
         type);
   }

@@ -59,6 +59,7 @@ import de.gematik.demis.ars.service.service.NotificationContext;
 import de.gematik.demis.ars.service.service.NotificationProcessingResult;
 import de.gematik.demis.fhirparserlibrary.MessageType;
 import de.gematik.demis.service.base.error.ServiceCallException;
+import de.gematik.demis.service.base.error.ServiceException;
 import de.gematik.demis.service.base.security.crypto.AESEncryptionService;
 import java.util.HashMap;
 import java.util.List;
@@ -81,6 +82,7 @@ import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.http.HttpStatus;
 import tools.jackson.databind.json.JsonMapper;
 
 @ExtendWith(MockitoExtension.class)
@@ -135,6 +137,14 @@ class NotificationListenerTest {
 
   static Stream<Arguments> notificationProcessingFailedDueException() {
     return Stream.of(
+        Arguments.of(
+            new ServiceException(HttpStatus.UNPROCESSABLE_CONTENT, "XYZ", "irrelevant"),
+            ErrorReasonEnum.INVALID,
+            "XYZ"),
+        Arguments.of(
+            new ServiceException(HttpStatus.INTERNAL_SERVER_ERROR, "RANDOM", "irrelevant"),
+            ErrorReasonEnum.INTERNAL_ERROR,
+            "RANDOM"),
         Arguments.of(
             new ServiceCallException("test", "PSEUDO", 500, null),
             ErrorReasonEnum.INTERNAL_ERROR,
