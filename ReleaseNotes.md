@@ -2,6 +2,13 @@
 
 # Release notes Antibiotic-Resistance-Surveillance-Service
 
+## Release 1.8.0
+- remove unexpected extensions (including referenced orphaned resources) from bundle
+- Added batchId to log messages in NotificationService
+- Updated minor/patch versions of dependencies
+- updated spring-parent to 4.1.20
+- updated docker base image to gematik1/osadl-alpine-openjdk25-jre:1.1.4
+
 ## Release 1.7.1
 - Updated minor/patch versions of dependencies
 - bug in sentinel type detection fixed

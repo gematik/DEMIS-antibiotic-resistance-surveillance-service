@@ -37,9 +37,9 @@ import static java.time.temporal.ChronoUnit.SECONDS;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.hl7.fhir.r4.model.OperationOutcome.IssueSeverity.ERROR;
-import static org.hl7.fhir.r4.model.OperationOutcome.IssueSeverity.WARNING;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -66,14 +66,16 @@ import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Coding;
+import org.hl7.fhir.r4.model.Extension;
 import org.hl7.fhir.r4.model.OperationOutcome;
+import org.hl7.fhir.r4.model.Patient;
+import org.hl7.fhir.r4.model.StringType;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
-import org.mockito.Mockito;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageBuilder;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -89,7 +91,12 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.util.MultiValueMap;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.NONE,
+    properties = {
+      "FEATURE_FLAG_DELETE_UNEXPECTED_EXTENSIONS_ENABLED=true",
+      "FEATURE_FLAG_ERROR_ON_EXTENSION_PROCESSING_ENABLED=true"
+    })
 @ActiveProfiles("batch-test")
 @EnableJpaRepositories(
     basePackageClasses = NotificationListenerSystemTest.class,
@@ -98,6 +105,9 @@ import org.springframework.util.MultiValueMap;
 class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
 
   private static final Duration MAX_WAIT_TIMEOUT = Duration.of(2, SECONDS);
+  private static final String UNEXPECTED_EXTENSION_URL = "https://example.org/unexpected-patient";
+  private static final String UNRESOLVABLE_EXTENSION_LOCATION =
+      "Bundle.entry[9999].resource.extension[0]";
 
   private final TestUtils testUtils = new TestUtils();
 
@@ -133,6 +143,28 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
     return headers;
   }
 
+  private static String addUnexpectedExtensionToPatient(final Bundle bundle) {
+    for (int i = 0; i < bundle.getEntry().size(); i++) {
+      if (bundle.getEntry().get(i).getResource() instanceof Patient patient) {
+        patient.addExtension(new Extension(UNEXPECTED_EXTENSION_URL, new StringType("value")));
+        return "Bundle.entry[%d].resource.extension[%d]"
+            .formatted(i, patient.getExtension().size() - 1);
+      }
+    }
+    throw new AssertionError("No Patient in bundle");
+  }
+
+  private static void assertUnexpectedExtensionIsRemovedFromPatient(
+      final Bundle notificationBundle) {
+    assertThat(notificationBundle.getEntry())
+        .extracting(Bundle.BundleEntryComponent::getResource)
+        .filteredOn(Patient.class::isInstance)
+        .map(Patient.class::cast)
+        .first()
+        .satisfies(
+            patient -> assertThat(patient.getExtensionsByUrl(UNEXPECTED_EXTENSION_URL)).isEmpty());
+  }
+
   @AfterEach
   void cleanUp() {
     getDlqMessageNonBlocking();
@@ -142,7 +174,10 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
   void arsNotificationSuccessfullyProcessed() {
     final UUID batchId = UUID.randomUUID();
     final String documentId = "DOCUMENT-ID-IN-HEADER-MATCH-NOT-BUNDLE-ID";
-    final String arsNotification = testUtils.VALID_ARS_NOTIFICATION_JSON_STRING;
+    final Bundle notificationBundle =
+        testUtils.jsonToResource(testUtils.VALID_ARS_NOTIFICATION_JSON_STRING, Bundle.class);
+    final String unexpectedExtensionLocation = addUnexpectedExtensionToPatient(notificationBundle);
+    final String arsNotification = testUtils.resourceToJson(notificationBundle);
     final String notificationBundleIdInNotification = "5ED0E3B6-5BF9-4B80-B05E-F44D6F51CE83";
     final byte[] encryptedNotification = encrypt(arsNotification);
     final String authorizationToken = "eyABC";
@@ -153,9 +188,11 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
     final BatchSuccessEntity expected = new BatchSuccessEntity();
     expected.setBatchId(batchId);
     expected.setDocumentId(notificationBundleIdInNotification);
-    expected.setWarningCount(1);
+    // warning of the validation for the unexpected extension + summary warning of the cleanup
+    expected.setWarningCount(2);
 
-    mockValidationServiceCall(WARNING);
+    mockValidationServiceCall(
+        testUtils.generateOutcomeWithUnexpectedExtensions(unexpectedExtensionLocation));
     mockPseudoServiceCallOkay();
     mockContextEnrichmentServiceCallOkay();
     mockFssCallOkay();
@@ -175,18 +212,16 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
 
     assertValidationCall(fhirApiVersion, fhirProfile, arsNotification);
     assertCESCall(authorizationToken);
-    assertFSSCall(batchId, rkiBundleId);
+
+    final Bundle bundleSentToFss = captureBundleSentToFss();
+    assertFssBundle(bundleSentToFss, batchId, rkiBundleId);
+    assertUnexpectedExtensionIsRemovedFromPatient(bundleSentToFss);
   }
 
   @Test
   void arsNotificationValidationError() {
     final UUID batchId = UUID.randomUUID();
     final String documentId = "5ED0E3B6-5BF9-4B80-B05E-F44D6F51CE83";
-    final String arsNotification = testUtils.VALID_ARS_NOTIFICATION_JSON_STRING;
-    final byte[] encryptedNotification = encrypt(arsNotification);
-    final byte[] encryptedAuthorizationToken = encrypt("{}");
-    final String fhirApiVersion = "v5";
-    final String fhirProfile = "ars-profile";
 
     final BatchFailureEntity expected = new BatchFailureEntity();
     expected.setBatchId(batchId);
@@ -197,15 +232,40 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
 
     mockValidationServiceCall(ERROR);
 
+    sendDefaultNotification(batchId, documentId);
+
+    await().atMost(MAX_WAIT_TIMEOUT).untilAsserted(() -> assertFailureDbResult(expected));
+  }
+
+  @Test
+  void arsNotificationExtensionCleanupFailed() {
+    final UUID batchId = UUID.randomUUID();
+    final String documentId = "5ED0E3B6-5BF9-4B80-B05E-F44D6F51CE83";
+
+    final BatchFailureEntity expected = new BatchFailureEntity();
+    expected.setBatchId(batchId);
+    expected.setDocumentId(documentId);
+    expected.setErrorReason(ErrorReasonEnum.INVALID);
+    expected.setDetail("EXTENSION_CLEANUP_FAILED");
+
+    mockValidationServiceCall(
+        testUtils.generateOutcomeWithUnexpectedExtensions(UNRESOLVABLE_EXTENSION_LOCATION));
+
+    sendDefaultNotification(batchId, documentId);
+
+    await().atMost(MAX_WAIT_TIMEOUT).untilAsserted(() -> assertFailureDbResult(expected));
+    verifyNoInteractions(fssClient);
+  }
+
+  private void sendDefaultNotification(final UUID batchId, final String documentId) {
+    final byte[] encryptedNotification = encrypt(testUtils.VALID_ARS_NOTIFICATION_JSON_STRING);
     rabbitTemplate.send(
         messageQueue,
         MessageBuilder.withBody(encryptedNotification)
             .copyHeaders(
                 createNotificationMessageHeaders(
-                    batchId, documentId, encryptedAuthorizationToken, fhirApiVersion, fhirProfile))
+                    batchId, documentId, encrypt("{}"), "v5", "ars-profile"))
             .build());
-
-    await().atMost(MAX_WAIT_TIMEOUT).untilAsserted(() -> assertFailureDbResult(expected));
   }
 
   @ParameterizedTest
@@ -244,7 +304,7 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
 
   @Test
   void saveResultFailedException_should_requeueMessage() {
-    Mockito.doThrow(new SaveResultFailedException("just for test", null))
+    doThrow(new SaveResultFailedException("just for test", null))
         .doNothing()
         .when(notificationListener)
         .processMessage(any(), any());
@@ -263,7 +323,7 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
   void messageReject() {
     final String batchId = UUID.randomUUID().toString();
 
-    Mockito.doThrow(new RuntimeException("just for test"))
+    doThrow(new RuntimeException("just for test"))
         .doNothing()
         .when(notificationListener)
         .processMessage(any(), any());
@@ -295,6 +355,11 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
   private void mockValidationServiceCall(final OperationOutcome.IssueSeverity returnedSeverity) {
     when(validationClient.validateJsonBundle(any(), anyString()))
         .thenReturn(testUtils.createOutcomeResponse(returnedSeverity));
+  }
+
+  private void mockValidationServiceCall(final OperationOutcome returnedOutcome) {
+    when(validationClient.validateJsonBundle(any(), anyString()))
+        .thenReturn(testUtils.createOutcomeResponse(returnedOutcome));
   }
 
   private void mockFssCallOkay() {
@@ -359,12 +424,15 @@ class NotificationListenerSystemTest extends RabbitAndPostgresTestContainer {
     assertThat(tokenArgumentCaptor.getValue()).isEqualTo(authorizationToken);
   }
 
-  private void assertFSSCall(final UUID batchId, final String rkiBundleId) {
+  private Bundle captureBundleSentToFss() {
     final ArgumentCaptor<String> stringCaptor = ArgumentCaptor.forClass(String.class);
     verify(fssClient).sendNotification(stringCaptor.capture());
     final Bundle txBundle = testUtils.jsonToResource(stringCaptor.getValue(), Bundle.class);
-    final Bundle notificationBundle = (Bundle) txBundle.getEntryFirstRep().getResource();
+    return (Bundle) txBundle.getEntryFirstRep().getResource();
+  }
 
+  private void assertFssBundle(
+      final Bundle notificationBundle, final UUID batchId, final String rkiBundleId) {
     final List<Coding> tags = notificationBundle.getMeta().getTag();
     assertThat(tags)
         .anySatisfy(

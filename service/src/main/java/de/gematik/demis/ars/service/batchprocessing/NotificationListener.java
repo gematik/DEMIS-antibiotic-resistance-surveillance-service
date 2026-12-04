@@ -41,12 +41,12 @@ import de.gematik.demis.ars.service.batchprocessing.messages.constants.BatchMess
 import de.gematik.demis.ars.service.batchprocessing.repository.BatchResultDAO;
 import de.gematik.demis.ars.service.batchprocessing.resilience.RetryableNotificationProcessor;
 import de.gematik.demis.ars.service.batchprocessing.resilience.SaveResultFailedException;
-import de.gematik.demis.ars.service.exception.ArsServiceException;
 import de.gematik.demis.ars.service.exception.ArsValidationException;
 import de.gematik.demis.ars.service.service.NotificationContext;
 import de.gematik.demis.ars.service.service.NotificationProcessingResult;
 import de.gematik.demis.fhirparserlibrary.MessageType;
 import de.gematik.demis.service.base.error.ServiceCallException;
+import de.gematik.demis.service.base.error.ServiceException;
 import de.gematik.demis.service.base.security.crypto.AESEncryptionService;
 import java.util.Map;
 import java.util.UUID;
@@ -197,9 +197,9 @@ public class NotificationListener {
             batchResult.setWarningCount(countIssues(operationOutcome, IssueSeverity.WARNING));
             yield ErrorReasonEnum.VALIDATION;
           }
-          case ArsServiceException arsException -> {
-            batchResult.setDetail(arsException.getErrorCode());
-            yield arsException.getResponseStatus().is4xxClientError()
+          case ServiceException serviceException -> {
+            batchResult.setDetail(serviceException.getErrorCode());
+            yield serviceException.getResponseStatus().is4xxClientError()
                 ? ErrorReasonEnum.INVALID
                 : ErrorReasonEnum.INTERNAL_ERROR;
           }
