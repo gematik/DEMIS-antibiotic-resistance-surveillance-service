@@ -2,6 +2,9 @@
 
 # Release notes Antibiotic-Resistance-Surveillance-Service
 
+## Release 2.0.0
+- Added multi-plattform support
+
 ## Release 1.8.0
 - remove unexpected extensions (including referenced orphaned resources) from bundle
 - Added batchId to log messages in NotificationService
